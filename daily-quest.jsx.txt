@@ -1,0 +1,380 @@
+import { useState, useEffect } from "react";
+
+const RANKS = [
+  { name: "Rookie", min: 0, max: 99, icon: "🌱", color: "#7a8c6e" },
+  { name: "Apprentice", min: 100, max: 299, icon: "⚔️", color: "#6b8cae" },
+  { name: "Warrior", min: 300, max: 599, icon: "🛡️", color: "#8a7ab5" },
+  { name: "Knight", min: 600, max: 999, icon: "🗡️", color: "#c07a4a" },
+  { name: "Champion", min: 1000, max: 1799, icon: "🏆", color: "#c9a227" },
+  { name: "Legend", min: 1800, max: 2999, icon: "🌟", color: "#e86d3a" },
+  { name: "Mythic", min: 3000, max: Infinity, icon: "👑", color: "#d44dcc" },
+];
+
+const ACHIEVEMENTS = [
+  { id: "first_task", name: "First Step", desc: "Complete your first task", icon: "🎯", xp: 10, check: (s) => s.totalCompleted >= 1 },
+  { id: "streak_3", name: "On Fire", desc: "3-day streak", icon: "🔥", xp: 30, check: (s) => s.streak >= 3 },
+  { id: "streak_7", name: "Unstoppable", desc: "7-day streak", icon: "⚡", xp: 75, check: (s) => s.streak >= 7 },
+  { id: "tasks_10", name: "Grinder", desc: "Complete 10 tasks total", icon: "💪", xp: 50, check: (s) => s.totalCompleted >= 10 },
+  { id: "tasks_50", name: "Dedicated", desc: "Complete 50 tasks total", icon: "🏅", xp: 150, check: (s) => s.totalCompleted >= 50 },
+  { id: "perfect_day", name: "Perfect Day", desc: "Complete all tasks in a day", icon: "✨", xp: 40, check: (s) => s.perfectDays >= 1 },
+  { id: "early_bird", name: "Early Bird", desc: "Complete a task before 8AM", icon: "🌅", xp: 25, check: (s) => s.earlyBird },
+  { id: "level_5", name: "Rising Star", desc: "Reach level 5", icon: "⭐", xp: 60, check: (s) => s.level >= 5 },
+  { id: "level_10", name: "Veteran", desc: "Reach level 10", icon: "🌠", xp: 120, check: (s) => s.level >= 10 },
+];
+
+const DEFAULT_TASKS = [
+  { id: 1, name: "Morning workout", icon: "🏋️", xp: 20, category: "Health" },
+  { id: 2, name: "Drink 8 glasses of water", icon: "💧", xp: 10, category: "Health" },
+  { id: 3, name: "Read for 30 mins", icon: "📚", xp: 15, category: "Mind" },
+  { id: 4, name: "Meditate", icon: "🧘", xp: 15, category: "Mind" },
+  { id: 5, name: "Plan tomorrow", icon: "📝", xp: 10, category: "Productivity" },
+  { id: 6, name: "No social media before noon", icon: "🚫", xp: 20, category: "Productivity" },
+];
+
+function getXpForLevel(level) { return level * 50; }
+function getLevel(xp) {
+  let level = 1, remaining = xp;
+  while (remaining >= getXpForLevel(level)) { remaining -= getXpForLevel(level); level++; }
+  return { level, currentXp: remaining, neededXp: getXpForLevel(level) };
+}
+function getRank(xp) { return RANKS.find(r => xp >= r.min && xp <= r.max) || RANKS[0]; }
+
+const initialState = {
+  xp: 0,
+  streak: 0,
+  totalCompleted: 0,
+  perfectDays: 0,
+  earlyBird: false,
+  level: 1,
+  unlockedAchievements: [],
+  completedToday: [],
+  tasks: DEFAULT_TASKS,
+  lastDate: null,
+};
+
+export default function App() {
+  const [state, setState] = useState(() => {
+    try {
+      const saved = localStorage.getItem("dailyquest_v1");
+      return saved ? JSON.parse(saved) : initialState;
+    } catch { return initialState; }
+  });
+
+  const [tab, setTab] = useState("today");
+  const [newTask, setNewTask] = useState("");
+  const [popup, setPopup] = useState(null);
+  const [xpFlash, setXpFlash] = useState(null);
+
+  const { level, currentXp, neededXp } = getLevel(state.xp);
+  const rank = getRank(state.xp);
+  const progress = Math.round((currentXp / neededXp) * 100);
+
+  useEffect(() => {
+    const today = new Date().toDateString();
+    setState(prev => {
+      let updated = { ...prev };
+      if (prev.lastDate !== today) {
+        // New day
+        const wasYesterday = prev.lastDate === new Date(Date.now() - 86400000).toDateString();
+        const allDone = prev.tasks.length > 0 && prev.completedToday.length === prev.tasks.length;
+        updated = {
+          ...updated,
+          completedToday: [],
+          streak: wasYesterday ? prev.streak + 1 : (prev.completedToday.length > 0 ? 1 : prev.streak),
+          perfectDays: allDone ? prev.perfectDays + 1 : prev.perfectDays,
+          lastDate: today,
+        };
+      }
+      return updated;
+    });
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem("dailyquest_v1", JSON.stringify({ ...state, level }));
+  }, [state]);
+
+  useEffect(() => {
+    checkAchievements();
+  }, [state.xp, state.streak, state.totalCompleted, state.perfectDays, state.earlyBird, level]);
+
+  function checkAchievements() {
+    const stats = { ...state, level };
+    ACHIEVEMENTS.forEach(a => {
+      if (!state.unlockedAchievements.includes(a.id) && a.check(stats)) {
+        setState(prev => ({
+          ...prev,
+          xp: prev.xp + a.xp,
+          unlockedAchievements: [...prev.unlockedAchievements, a.id],
+        }));
+        setPopup({ type: "achievement", data: a });
+        setTimeout(() => setPopup(null), 3000);
+      }
+    });
+  }
+
+  function completeTask(task) {
+    if (state.completedToday.includes(task.id)) return;
+    const hour = new Date().getHours();
+    const isEarly = hour < 8;
+    setState(prev => ({
+      ...prev,
+      xp: prev.xp + task.xp,
+      totalCompleted: prev.totalCompleted + 1,
+      completedToday: [...prev.completedToday, task.id],
+      earlyBird: prev.earlyBird || isEarly,
+    }));
+    setXpFlash(`+${task.xp} XP`);
+    setTimeout(() => setXpFlash(null), 1200);
+  }
+
+  function addTask() {
+    if (!newTask.trim()) return;
+    const task = { id: Date.now(), name: newTask.trim(), icon: "✅", xp: 15, category: "Custom" };
+    setState(prev => ({ ...prev, tasks: [...prev.tasks, task] }));
+    setNewTask("");
+  }
+
+  function removeTask(id) {
+    setState(prev => ({
+      ...prev,
+      tasks: prev.tasks.filter(t => t.id !== id),
+      completedToday: prev.completedToday.filter(i => i !== id),
+    }));
+  }
+
+  function resetAll() {
+    setState(initialState);
+  }
+
+  const completedCount = state.completedToday.length;
+  const totalTasks = state.tasks.length;
+  const dayProgress = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
+
+  return (
+    <div style={styles.root}>
+      {/* BG orbs */}
+      <div style={styles.orb1} />
+      <div style={styles.orb2} />
+
+      {/* Popup */}
+      {popup && (
+        <div style={styles.popup}>
+          <span style={{ fontSize: 32 }}>{popup.data.icon}</span>
+          <div style={styles.popupTitle}>Achievement Unlocked!</div>
+          <div style={styles.popupName}>{popup.data.name}</div>
+          <div style={styles.popupDesc}>{popup.data.desc}</div>
+          <div style={styles.popupXp}>+{popup.data.xp} XP</div>
+        </div>
+      )}
+
+      {/* XP Flash */}
+      {xpFlash && <div style={styles.xpFlash}>{xpFlash}</div>}
+
+      <div style={styles.container}>
+        {/* Header */}
+        <div style={styles.header}>
+          <div>
+            <div style={styles.appTitle}>DAILY QUEST</div>
+            <div style={styles.appSub}>Level up your life</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ ...styles.rankBadge, background: rank.color }}>
+              {rank.icon} {rank.name}
+            </div>
+            <div style={styles.streakBadge}>🔥 {state.streak} day streak</div>
+          </div>
+        </div>
+
+        {/* XP Bar */}
+        <div style={styles.xpCard}>
+          <div style={styles.xpRow}>
+            <span style={styles.levelText}>LVL {level}</span>
+            <span style={styles.xpText}>{currentXp} / {neededXp} XP</span>
+            <span style={styles.totalXp}>Total: {state.xp} XP</span>
+          </div>
+          <div style={styles.barBg}>
+            <div style={{ ...styles.barFill, width: `${progress}%`, background: rank.color }} />
+          </div>
+          <div style={{ ...styles.xpText, marginTop: 4, color: "#aaa" }}>{progress}% to level {level + 1}</div>
+        </div>
+
+        {/* Day progress */}
+        <div style={styles.dayCard}>
+          <div style={styles.xpRow}>
+            <span style={styles.dayLabel}>Today's Progress</span>
+            <span style={styles.dayCount}>{completedCount}/{totalTasks} tasks</span>
+          </div>
+          <div style={styles.barBg}>
+            <div style={{ ...styles.barFill, width: `${dayProgress}%`, background: "#4caf80" }} />
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div style={styles.tabs}>
+          {["today", "achievements", "manage"].map(t => (
+            <button key={t} style={{ ...styles.tab, ...(tab === t ? styles.tabActive : {}) }} onClick={() => setTab(t)}>
+              {t === "today" ? "🗓 Today" : t === "achievements" ? "🏆 Achievements" : "⚙️ Manage"}
+            </button>
+          ))}
+        </div>
+
+        {/* Today Tab */}
+        {tab === "today" && (
+          <div style={styles.taskList}>
+            {state.tasks.length === 0 && (
+              <div style={styles.empty}>No tasks yet. Add some in Manage!</div>
+            )}
+            {state.tasks.map(task => {
+              const done = state.completedToday.includes(task.id);
+              return (
+                <div key={task.id} style={{ ...styles.taskCard, ...(done ? styles.taskDone : {}) }} onClick={() => completeTask(task)}>
+                  <div style={styles.taskIcon}>{done ? "✅" : task.icon}</div>
+                  <div style={styles.taskInfo}>
+                    <div style={{ ...styles.taskName, textDecoration: done ? "line-through" : "none", color: done ? "#666" : "#eee" }}>{task.name}</div>
+                    <div style={styles.taskMeta}>{task.category} • +{task.xp} XP</div>
+                  </div>
+                  {done && <div style={styles.doneTag}>DONE</div>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Achievements Tab */}
+        {tab === "achievements" && (
+          <div style={styles.taskList}>
+            <div style={styles.achCount}>
+              {state.unlockedAchievements.length}/{ACHIEVEMENTS.length} Unlocked
+            </div>
+            {ACHIEVEMENTS.map(a => {
+              const unlocked = state.unlockedAchievements.includes(a.id);
+              return (
+                <div key={a.id} style={{ ...styles.achCard, ...(unlocked ? styles.achUnlocked : styles.achLocked) }}>
+                  <div style={styles.achIcon}>{unlocked ? a.icon : "🔒"}</div>
+                  <div style={styles.taskInfo}>
+                    <div style={{ ...styles.taskName, color: unlocked ? "#fff" : "#666" }}>{a.name}</div>
+                    <div style={styles.taskMeta}>{a.desc}</div>
+                  </div>
+                  <div style={{ ...styles.xpBadge, background: unlocked ? "#4caf80" : "#333" }}>+{a.xp} XP</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Manage Tab */}
+        {tab === "manage" && (
+          <div style={styles.taskList}>
+            <div style={styles.addRow}>
+              <input
+                style={styles.input}
+                placeholder="Add a new habit..."
+                value={newTask}
+                onChange={e => setNewTask(e.target.value)}
+                onKeyDown={e => e.key === "Enter" && addTask()}
+              />
+              <button style={styles.addBtn} onClick={addTask}>+</button>
+            </div>
+            {state.tasks.map(task => (
+              <div key={task.id} style={styles.manageCard}>
+                <span style={{ marginRight: 8 }}>{task.icon}</span>
+                <span style={{ flex: 1, color: "#ddd" }}>{task.name}</span>
+                <span style={styles.xpBadge}>+{task.xp} XP</span>
+                <button style={styles.deleteBtn} onClick={() => removeTask(task.id)}>✕</button>
+              </div>
+            ))}
+            <button style={styles.resetBtn} onClick={resetAll}>🔄 Reset All Progress</button>
+          </div>
+        )}
+
+        {/* Rank Legend */}
+        <div style={styles.rankLegend}>
+          {RANKS.map(r => (
+            <div key={r.name} style={{ ...styles.rankItem, opacity: state.xp >= r.min ? 1 : 0.3 }}>
+              <span>{r.icon}</span>
+              <span style={{ fontSize: 9, color: r.color }}>{r.name}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const styles = {
+  root: {
+    minHeight: "100vh",
+    background: "#0d0d14",
+    fontFamily: "'Courier New', monospace",
+    position: "relative",
+    overflow: "hidden",
+    padding: "0 0 40px",
+  },
+  orb1: {
+    position: "fixed", top: -100, right: -100, width: 300, height: 300,
+    borderRadius: "50%", background: "radial-gradient(circle, #6b3fa044 0%, transparent 70%)",
+    pointerEvents: "none",
+  },
+  orb2: {
+    position: "fixed", bottom: -80, left: -80, width: 250, height: 250,
+    borderRadius: "50%", background: "radial-gradient(circle, #1a4a6a44 0%, transparent 70%)",
+    pointerEvents: "none",
+  },
+  container: { maxWidth: 480, margin: "0 auto", padding: "20px 16px" },
+  header: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 },
+  appTitle: { fontSize: 28, fontWeight: "bold", color: "#fff", letterSpacing: 4 },
+  appSub: { fontSize: 11, color: "#666", letterSpacing: 2 },
+  rankBadge: { display: "inline-block", padding: "4px 12px", borderRadius: 20, fontSize: 12, fontWeight: "bold", color: "#fff", marginBottom: 4 },
+  streakBadge: { fontSize: 12, color: "#f90", textAlign: "right" },
+  xpCard: { background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 12, padding: "14px 16px", marginBottom: 10 },
+  dayCard: { background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 12, padding: "12px 16px", marginBottom: 16 },
+  xpRow: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  levelText: { fontSize: 18, fontWeight: "bold", color: "#fff" },
+  xpText: { fontSize: 12, color: "#aaa" },
+  totalXp: { fontSize: 11, color: "#555" },
+  dayLabel: { fontSize: 12, color: "#aaa" },
+  dayCount: { fontSize: 12, color: "#4caf80", fontWeight: "bold" },
+  barBg: { height: 8, background: "#222", borderRadius: 4, overflow: "hidden" },
+  barFill: { height: "100%", borderRadius: 4, transition: "width 0.5s ease" },
+  tabs: { display: "flex", gap: 8, marginBottom: 16 },
+  tab: { flex: 1, padding: "8px 0", background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 8, color: "#666", fontSize: 12, cursor: "pointer", letterSpacing: 1 },
+  tabActive: { background: "#1e1e2e", border: "1px solid #5555aa", color: "#aaf" },
+  taskList: { display: "flex", flexDirection: "column", gap: 10 },
+  taskCard: { display: "flex", alignItems: "center", gap: 12, background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 12, padding: "12px 14px", cursor: "pointer", transition: "all 0.2s" },
+  taskDone: { background: "#111118", border: "1px solid #2a3a2a" },
+  taskIcon: { fontSize: 24 },
+  taskInfo: { flex: 1 },
+  taskName: { fontSize: 14, fontWeight: "bold", marginBottom: 2 },
+  taskMeta: { fontSize: 11, color: "#555" },
+  doneTag: { fontSize: 10, color: "#4caf80", border: "1px solid #4caf80", padding: "2px 6px", borderRadius: 4 },
+  achCard: { display: "flex", alignItems: "center", gap: 12, borderRadius: 12, padding: "12px 14px" },
+  achUnlocked: { background: "#16161f", border: "1px solid #444" },
+  achLocked: { background: "#111", border: "1px solid #1e1e1e" },
+  achIcon: { fontSize: 24 },
+  achCount: { color: "#aaa", fontSize: 12, marginBottom: 4 },
+  xpBadge: { fontSize: 11, padding: "2px 8px", borderRadius: 10, background: "#2a2a4a", color: "#aaf", whiteSpace: "nowrap" },
+  addRow: { display: "flex", gap: 8, marginBottom: 4 },
+  input: { flex: 1, background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 8, padding: "10px 12px", color: "#eee", fontSize: 13, outline: "none" },
+  addBtn: { background: "#4455cc", border: "none", borderRadius: 8, color: "#fff", fontSize: 20, width: 44, cursor: "pointer" },
+  manageCard: { display: "flex", alignItems: "center", background: "#16161f", border: "1px solid #2a2a3a", borderRadius: 10, padding: "10px 12px" },
+  deleteBtn: { background: "none", border: "none", color: "#c44", fontSize: 14, cursor: "pointer", marginLeft: 8 },
+  resetBtn: { marginTop: 12, background: "none", border: "1px solid #553333", borderRadius: 8, color: "#c55", padding: "10px", fontSize: 12, cursor: "pointer", letterSpacing: 1 },
+  popup: {
+    position: "fixed", top: "50%", left: "50%", transform: "translate(-50%, -50%)",
+    background: "#1a1a2e", border: "2px solid #c9a227", borderRadius: 16, padding: "24px 32px",
+    textAlign: "center", zIndex: 999, animation: "fadeIn 0.3s ease",
+    boxShadow: "0 0 40px #c9a22766",
+  },
+  popupTitle: { color: "#c9a227", fontSize: 12, letterSpacing: 3, marginTop: 8 },
+  popupName: { color: "#fff", fontSize: 20, fontWeight: "bold", marginTop: 4 },
+  popupDesc: { color: "#999", fontSize: 12, marginTop: 4 },
+  popupXp: { color: "#4caf80", fontSize: 16, fontWeight: "bold", marginTop: 8 },
+  xpFlash: {
+    position: "fixed", top: 80, right: 24, background: "#4caf80", color: "#fff",
+    fontWeight: "bold", fontSize: 18, padding: "8px 16px", borderRadius: 20,
+    zIndex: 999, animation: "fadeOut 1.2s ease forwards",
+  },
+  rankLegend: { display: "flex", justifyContent: "center", gap: 12, marginTop: 24, flexWrap: "wrap" },
+  rankItem: { display: "flex", flexDirection: "column", alignItems: "center", gap: 2, fontSize: 16, transition: "opacity 0.3s" },
+  empty: { color: "#555", textAlign: "center", padding: 24, fontSize: 13 },
+};
